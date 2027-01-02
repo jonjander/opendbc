@@ -1,27 +1,8 @@
 """
-The MIT License
-
 Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-Last updated: July 29, 2024
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
 """
 
 from enum import StrEnum
@@ -43,7 +24,6 @@ MadsDataSP = namedtuple("MadsDataSP",
 
 class MadsCarController:
   def __init__(self):
-    super().__init__()
     self.mads = MadsDataSP(False, False, False, False)
 
     self.lat_disengage_blink = 0
@@ -79,7 +59,7 @@ class MadsCarController:
       lkas_icon = 2 if enabled else 1
 
     # Override common signals for KIA_OPTIMA_G4 and KIA_OPTIMA_G4_FL
-    if CP.carFingerprint in (CAR.KIA_OPTIMA_G4, CAR.KIA_OPTIMA_G4_FL):
+    if CP.carFingerprint in (CAR.KIA_OPTIMA_G4, CAR.KIA_OPTIMA_G4_FL, CAR.HYUNDAI_KONA_NON_SCC):
       lkas_icon = 3 if (self.mads.lat_active if self.mads.enable_mads else enabled) else 1
 
     return lkas_icon
@@ -92,7 +72,7 @@ class MadsCarController:
 
     return lfa_icon
 
-  def update(self, CP: structs.CarParams, CC: structs.CarControl, CC_SP: structs.CarControlSP, frame: int) -> None:
+  def update_mads(self, CP: structs.CarParams, CC: structs.CarControl, CC_SP: structs.CarControlSP, frame: int) -> None:
     self.mads = self.mads_status_update(CC, CC_SP, frame)
     self.lkas_icon = self.create_lkas_icon(CP, CC.enabled)
     self.lfa_icon = self.create_lfa_icon(CC.enabled)
@@ -102,10 +82,6 @@ class MadsCarState(MadsCarStateBase):
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams):
     super().__init__(CP, CP_SP)
     self.main_cruise_enabled: bool = False
-
-  @staticmethod
-  def get_parser(CP, CP_SP, pt_messages) -> None:
-    pass
 
   def get_main_cruise(self, ret: structs.CarState) -> bool:
     if self.CP_SP.flags & HyundaiFlagsSP.LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE:

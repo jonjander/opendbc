@@ -1,9 +1,9 @@
-import unittest
+from collections.abc import Callable
 
-from opendbc.car.hyundai.values import HyundaiSafetyFlags
+from opendbc.sunnypilot.car.hyundai.values import HyundaiSafetyFlagsSP
+
 import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
-from opendbc.safety.tests.common import make_msg
 
 
 class Buttons:
@@ -17,15 +17,16 @@ PREV_BUTTON_SAMPLES = 8
 ENABLE_BUTTONS = (Buttons.RESUME, Buttons.SET, Buttons.CANCEL)
 
 
-class HyundaiButtonBase:
-  # pylint: disable=no-member,abstract-method
+class HyundaiButtonBase(common.CarSafetyTest):
   BUTTONS_TX_BUS = 0  # tx on this bus, rx on 0
   SCC_BUS = 0  # rx on this bus
 
+  _button_msg: Callable[..., libsafety_py.CANPacket]
+
   def test_button_sends(self):
     """
-      Only RES and CANCEL buttons are allowed
-      - RES allowed while controls allowed
+      RES, SET and CANCEL buttons are allowed
+      - RES and SET allowed while controls allowed
       - CANCEL allowed while cruise is enabled
     """
     self.safety.set_controls_allowed(0)
@@ -34,7 +35,7 @@ class HyundaiButtonBase:
 
     self.safety.set_controls_allowed(1)
     self.assertTrue(self._tx(self._button_msg(Buttons.RESUME, bus=self.BUTTONS_TX_BUS)))
-    self.assertFalse(self._tx(self._button_msg(Buttons.SET, bus=self.BUTTONS_TX_BUS)))
+    self.assertTrue(self._tx(self._button_msg(Buttons.SET, bus=self.BUTTONS_TX_BUS)))
 
     for enabled in (True, False):
       self._rx(self._pcm_status_msg(enabled))
@@ -59,6 +60,9 @@ class HyundaiButtonBase:
         self._rx(self._pcm_status_msg(True))
         controls_allowed = btn in ENABLE_BUTTONS or main_button
         self.assertEqual(controls_allowed, self.safety.get_controls_allowed())
+        self.safety.set_controls_allowed(False)
+        self._rx(self._pcm_status_msg(True))
+        self.assertFalse(self.safety.get_controls_allowed())
 
   def test_sampling_cruise_buttons(self):
     """
@@ -75,18 +79,13 @@ class HyundaiButtonBase:
 
 
 class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
-  # pylint: disable=no-member,abstract-method
 
   DISABLED_ECU_UDS_MSG: tuple[int, int]
-  DISABLED_ECU_ACTUATION_MSG: tuple[int, int]
 
-  @classmethod
-  def setUpClass(cls):
-    if cls.__name__ == "HyundaiLongitudinalBase":
-      cls.safety = None
-      raise unittest.SkipTest
+  _button_msg: Callable[..., libsafety_py.CANPacket]
+  _main_cruise_button_msg: Callable[..., libsafety_py.CANPacket]
 
-  # override these tests from PandaCarSafetyTest, hyundai longitudinal uses button enable
+  # override these tests from CarSafetyTest, hyundai longitudinal uses button enable
   def test_disable_control_allowed_from_cruise(self):
     pass
 
@@ -104,9 +103,6 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
 
   def _pcm_status_msg(self, enable):
     raise Exception
-
-  def _accel_msg(self, accel, aeb_req=False, aeb_decel=0):
-    raise NotImplementedError
 
   def _acc_state_msg(self, enable):
     raise NotImplementedError
@@ -137,6 +133,19 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
         self._rx(self._button_msg(btn_cur))
         self.assertEqual(should_enable, self.safety.get_controls_allowed())
 
+  def test_set_resume_resets_heartbeat_mismatches(self):
+    for btn in (Buttons.SET, Buttons.RESUME):
+      with self.subTest(btn=btn):
+        self.safety.set_controls_allowed(1)
+        self.safety.set_heartbeat_engaged_mismatches(2)
+
+        self._rx(self._button_msg(btn))
+        self.assertEqual(2, self.safety.get_heartbeat_engaged_mismatches())
+
+        self._rx(self._button_msg(Buttons.NONE))
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertEqual(0, self.safety.get_heartbeat_engaged_mismatches())
+
   def test_cancel_button(self):
     self.safety.set_controls_allowed(1)
     self._rx(self._button_msg(Buttons.CANCEL))
@@ -146,48 +155,49 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
     """Test that main cruise button correctly toggles acc_main_on state"""
     default_safety_mode = self.safety.get_current_safety_mode()
     default_safety_param = self.safety.get_current_safety_param()
+    default_safety_param_sp = self.safety.get_current_safety_param_sp()
 
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
         for main_cruise_toggleable in (True, False):
           with self.subTest("main_cruise_toggleable", main_cruise_toggleable=main_cruise_toggleable):
-            main_cruise_toggleable_flag = HyundaiSafetyFlags.FLAG_HYUNDAI_LONG_MAIN_CRUISE_TOGGLEABLE if main_cruise_toggleable else 0
-            self.safety.set_safety_hooks(default_safety_mode, default_safety_param | main_cruise_toggleable_flag)
+            main_cruise_toggleable_flag = HyundaiSafetyFlagsSP.LONG_MAIN_CRUISE_TOGGLEABLE if main_cruise_toggleable else 0
+            self.safety.set_current_safety_param_sp(default_safety_param_sp | main_cruise_toggleable_flag)
+            self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
 
             # Test initial state
-            self._mads_states_cleanup()
-            self.safety.set_mads_params(enable_mads, False)
+            self.safety.set_mads_params(enable_mads, False, False)
 
             self.assertFalse(self.safety.get_acc_main_on())
 
             self._rx(self._main_cruise_button_msg(0))
             self._rx(self._main_cruise_button_msg(1))
-            self.assertEqual(enable_mads and main_cruise_toggleable, self.safety.get_controls_allowed_lat())
+            self.assertEqual(enable_mads and main_cruise_toggleable, self.safety.get_controls_allowed_lateral())
 
             self._rx(self._main_cruise_button_msg(0))
-            self.assertEqual(enable_mads and main_cruise_toggleable, self.safety.get_controls_allowed_lat())
+            self.assertEqual(enable_mads and main_cruise_toggleable, self.safety.get_controls_allowed_lateral())
 
             self._rx(self._main_cruise_button_msg(1))
-            self.assertFalse(self.safety.get_controls_allowed_lat())
+            self.assertFalse(self.safety.get_controls_allowed_lateral())
 
             for _ in range(10):
               self._rx(self._main_cruise_button_msg(1))
-              self.assertFalse(self.safety.get_controls_allowed_lat())
-    self._mads_states_cleanup()
-    self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
+              self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.safety.set_current_safety_param_sp(default_safety_param_sp)
 
   def test_acc_main_sync_mismatches_reset(self):
     """Test that acc_main_on_mismatches resets properly on rising edge of main button"""
     default_safety_mode = self.safety.get_current_safety_mode()
     default_safety_param = self.safety.get_current_safety_param()
+    default_safety_param_sp = self.safety.get_current_safety_param_sp()
 
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
-        main_cruise_toggleable_flag = HyundaiSafetyFlags.FLAG_HYUNDAI_LONG_MAIN_CRUISE_TOGGLEABLE
-        self.safety.set_safety_hooks(default_safety_mode, default_safety_param | main_cruise_toggleable_flag)
+        main_cruise_toggleable_flag = HyundaiSafetyFlagsSP.LONG_MAIN_CRUISE_TOGGLEABLE
+        self.safety.set_current_safety_param_sp(default_safety_param_sp | main_cruise_toggleable_flag)
+        self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
 
-        self._mads_states_cleanup()
-        self.safety.set_mads_params(enable_mads, False)
+        self.safety.set_mads_params(enable_mads, False, False)
 
         # Initial state
         self._rx(self._main_cruise_button_msg(0))
@@ -206,22 +216,22 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
         self._tx(self._tx_acc_state_msg(False))  # acc_main_on_tx = False
         self.assertFalse(self.safety.get_acc_main_on())
         self.assertEqual(0, self.safety.get_acc_main_on_mismatches())
-    self._mads_states_cleanup()
-    self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
+    self.safety.set_current_safety_param_sp(default_safety_param_sp)
 
   def test_acc_main_sync_mismatch_counter(self):
     """Test mismatch counter behavior and disengagement"""
     default_safety_mode = self.safety.get_current_safety_mode()
     default_safety_param = self.safety.get_current_safety_param()
+    default_safety_param_sp = self.safety.get_current_safety_param_sp()
 
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
-        main_cruise_toggleable_flag = HyundaiSafetyFlags.FLAG_HYUNDAI_LONG_MAIN_CRUISE_TOGGLEABLE
-        self.safety.set_safety_hooks(default_safety_mode, default_safety_param | main_cruise_toggleable_flag)
+        main_cruise_toggleable_flag = HyundaiSafetyFlagsSP.LONG_MAIN_CRUISE_TOGGLEABLE
+        self.safety.set_current_safety_param_sp(default_safety_param_sp | main_cruise_toggleable_flag)
+        self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
 
-        self._mads_states_cleanup()
-        self.safety.set_mads_params(enable_mads, False)
-        self.safety.set_controls_allowed_lat(True)
+        self.safety.set_mads_params(enable_mads, False, False)
+        self.safety.set_controls_allowed_lateral(True)
 
         # Start with matched states
         self._rx(self._main_cruise_button_msg(0))
@@ -240,28 +250,32 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
         self.assertTrue(self.safety.get_acc_main_on())
         self.assertEqual(2, self.safety.get_acc_main_on_mismatches())
 
+        # acc_main_on held, not a rising edge: no reset
+        self._rx(self._main_cruise_button_msg(0))
+        self.assertEqual(2, self.safety.get_acc_main_on_mismatches())
+
         # Third mismatch should trigger disengagement
         self._tx(self._tx_acc_state_msg(False))
         self.assertFalse(self.safety.get_acc_main_on())
-        self.assertFalse(self.safety.get_controls_allowed_lat())
+        self.assertFalse(self.safety.get_controls_allowed_lateral())
         # Counter should reset after disengagement
         self._tx(self._tx_acc_state_msg(False))
         self.assertEqual(0, self.safety.get_acc_main_on_mismatches())
-    self._mads_states_cleanup()
-    self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
+    self.safety.set_current_safety_param_sp(default_safety_param_sp)
 
   def test_acc_main_sync_mismatch_recovery(self):
     default_safety_mode = self.safety.get_current_safety_mode()
     default_safety_param = self.safety.get_current_safety_param()
+    default_safety_param_sp = self.safety.get_current_safety_param_sp()
 
     """Test that mismatch counter resets when states resync"""
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
-        main_cruise_toggleable_flag = HyundaiSafetyFlags.FLAG_HYUNDAI_LONG_MAIN_CRUISE_TOGGLEABLE
-        self.safety.set_safety_hooks(default_safety_mode, default_safety_param | main_cruise_toggleable_flag)
+        main_cruise_toggleable_flag = HyundaiSafetyFlagsSP.LONG_MAIN_CRUISE_TOGGLEABLE
+        self.safety.set_current_safety_param_sp(default_safety_param_sp | main_cruise_toggleable_flag)
+        self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
 
-        self._mads_states_cleanup()
-        self.safety.set_mads_params(enable_mads, False)
+        self.safety.set_mads_params(enable_mads, False, False)
 
         # Create initial mismatch
         self._rx(self._main_cruise_button_msg(1))  # Press button
@@ -272,8 +286,7 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
         # Sync states
         self._tx(self._tx_acc_state_msg(True))  # Match acc_main_on_tx to acc_main_on
         self.assertEqual(0, self.safety.get_acc_main_on_mismatches())
-    self._mads_states_cleanup()
-    self.safety.set_safety_hooks(default_safety_mode, default_safety_param)
+    self.safety.set_current_safety_param_sp(default_safety_param_sp)
 
   def test_tester_present_allowed(self, ecu_disable: bool = True):
     """
@@ -286,13 +299,3 @@ class HyundaiLongitudinalBase(common.LongitudinalAccelSafetyTest):
                            (False, b"\x03\xAA\xAA\x00\x00\x00\x00\x00")):
       tester_present = libsafety_py.make_CANPacket(addr, bus, msg)
       self.assertEqual(should_tx and ecu_disable, self._tx(tester_present))
-
-  def test_disabled_ecu_alive(self):
-    """
-      If the ECU knockout failed, make sure the relay malfunction is shown
-    """
-
-    addr, bus = self.DISABLED_ECU_ACTUATION_MSG
-    self.assertFalse(self.safety.get_relay_malfunction())
-    self._rx(make_msg(bus, addr, 8))
-    self.assertTrue(self.safety.get_relay_malfunction())

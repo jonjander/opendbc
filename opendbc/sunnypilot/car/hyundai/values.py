@@ -1,30 +1,21 @@
 """
-The MIT License
-
 Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-Last updated: July 29, 2024
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
 """
 
 from enum import IntFlag
+
+
+class HyundaiSafetyFlagsSP:
+  DEFAULT = 0
+  ESCC = 1
+  LONG_MAIN_CRUISE_TOGGLEABLE = 2
+  HAS_LDA_BUTTON = 4
+  NON_SCC = 8
+  CCNC = 16
+  ADAS_DRV_ECU_INTERCEPTOR = 32
 
 
 class HyundaiFlagsSP(IntFlag):
@@ -32,6 +23,16 @@ class HyundaiFlagsSP(IntFlag):
     Flags for Hyundai specific quirks within sunnypilot.
   """
   ENHANCED_SCC = 1
-  HAS_LFA_BUTTON = 2 # Deprecated in favor of HyundaiFlags.HAS_LDA_BUTTON
+  HAS_LFA_BUTTON = 2  # Deprecated in favor of HyundaiFlags.HAS_LDA_BUTTON
   LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE = 2 ** 2
-  ENABLE_RADAR_TRACKS = 2 ** 3
+  ENABLE_RADAR_TRACKS_DEPRECATED = 2 ** 3
+  LONG_TUNING_DYNAMIC = 2 ** 4
+  LONG_TUNING_PREDICTIVE = 2 ** 5
+  NON_SCC = 2 ** 6
+  NON_SCC_RADAR_FCA = 2 ** 7  # most with FCA come from the camera
+  NON_SCC_NO_FCA = 2 ** 8  # not all have FCA
+  SPEED_LIMIT_AVAILABLE = 2 ** 9  # platforms with speed limit data available
+  HAS_LKAS12 = 2 ** 10
+  CCNC = 2 ** 11
+  ADAS_ECU_INTERCEPTOR = 2 ** 15
+  ALT_ROUTING = 2 ** 16

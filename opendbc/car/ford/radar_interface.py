@@ -3,7 +3,7 @@ from typing import cast
 from collections import defaultdict
 from math import cos, sin
 from dataclasses import dataclass
-from opendbc.can.parser import CANParser
+from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford.fordcan import CanBus
@@ -96,10 +96,10 @@ class RadarInterface(RadarInterfaceBase):
     self.points: list[list[float]] = []
     self.clusters: list[Cluster] = []
 
-    self.updated_messages = set()
-    self.track_id = 0
     self.radar = DBC[CP.carFingerprint].get(Bus.radar)
-    self.invalid_cnt = 0
+    self.scan_index_invalid_cnt = 0
+    self.radar_unavailable_cnt = 0
+    self.prev_headerScanIndex = 0
     if CP.radarUnavailable:
       self.rcp = None
     elif self.radar == RADAR.DELPHI_ESR:
@@ -112,37 +112,23 @@ class RadarInterface(RadarInterfaceBase):
     else:
       raise ValueError(f"Unsupported radar: {self.radar}")
 
-  def update(self, can_strings):
-    if self.rcp is None:
-      return super().update(None)
-
-    vls = self.rcp.update_strings(can_strings)
-    self.updated_messages.update(vls)
-
-    if self.trigger_msg not in self.updated_messages:
-      return None
-    self.updated_messages.clear()
-
-    errors = []
-    if not self.rcp.can_valid:
-      errors.append("canError")
+  def _update(self, rcp, updated_messages):
+    ret = structs.RadarData()
+    if not rcp.can_valid:
+      ret.errors.canError = True
 
     if self.radar == RADAR.DELPHI_ESR:
-      self._update_delphi_esr()
+      self._update_delphi_esr(rcp, updated_messages)
     elif self.radar == RADAR.DELPHI_MRR:
-      _update, _errors = self._update_delphi_mrr()
-      errors.extend(_errors)
-      if not _update:
+      if not self._update_delphi_mrr(rcp, ret):
         return None
 
-    ret = structs.RadarData()
     ret.points = list(self.pts.values())
-    ret.errors = errors
     return ret
 
-  def _update_delphi_esr(self):
-    for ii in sorted(self.updated_messages):
-      cpt = self.rcp.vl[ii]
+  def _update_delphi_esr(self, rcp: CANParser, updated_messages: set[int]):
+    for ii in sorted(updated_messages):
+      cpt = rcp.vl[ii]
 
       if cpt['X_Rel'] > 0.00001:
         self.valid_cnt[ii] = 0    # reset counter
@@ -162,32 +148,42 @@ class RadarInterface(RadarInterfaceBase):
         self.pts[ii].dRel = cpt['X_Rel']  # from front of car
         self.pts[ii].yRel = cpt['X_Rel'] * cpt['Angle'] * CV.DEG_TO_RAD  # in car frame's y axis, left is positive
         self.pts[ii].vRel = cpt['V_Rel']
-        self.pts[ii].aRel = float('nan')
-        self.pts[ii].yvRel = float('nan')
-        self.pts[ii].measured = True
       else:
         if ii in self.pts:
           del self.pts[ii]
 
-  def _update_delphi_mrr(self):
-    headerScanIndex = int(self.rcp.vl["MRR_Header_InformationDetections"]['CAN_SCAN_INDEX']) & 0b11
+  def _update_delphi_mrr(self, rcp: CANParser, ret: structs.RadarData):
+    headerScanIndex = int(rcp.vl["MRR_Header_InformationDetections"]['CAN_SCAN_INDEX']) & 0b11
+
+    # In reverse, the radar continually sends the last messages. Mark this as invalid
+    if (self.prev_headerScanIndex + 1) % 4 != headerScanIndex:
+      self.radar_unavailable_cnt += 1
+    else:
+      self.radar_unavailable_cnt = 0
+    self.prev_headerScanIndex = headerScanIndex
+
+    if self.radar_unavailable_cnt >= 5:
+      self.pts.clear()
+      self.points.clear()
+      self.clusters.clear()
+      ret.errors.radarUnavailableTemporary = True
+      return True
 
     # Use points with Doppler coverage of +-60 m/s, reduces similar points
-    if headerScanIndex in (0, 1):
-      return False, []
+    if headerScanIndex not in (2, 3):
+      return False
 
-    errors = []
-    if DELPHI_MRR_RADAR_RANGE_COVERAGE[headerScanIndex] != int(self.rcp.vl["MRR_Header_SensorCoverage"]["CAN_RANGE_COVERAGE"]):
-      self.invalid_cnt += 1
+    if DELPHI_MRR_RADAR_RANGE_COVERAGE[headerScanIndex] != int(rcp.vl["MRR_Header_SensorCoverage"]["CAN_RANGE_COVERAGE"]):
+      self.scan_index_invalid_cnt += 1
     else:
-      self.invalid_cnt = 0
+      self.scan_index_invalid_cnt = 0
 
     # Rarely MRR_Header_InformationDetections can fail to send a message. The scan index is skipped in this case
-    if self.invalid_cnt >= 5:
-      errors.append("wrongConfig")
+    if self.scan_index_invalid_cnt >= 5:
+      ret.errors.wrongConfig = True
 
     for ii in range(1, DELPHI_MRR_RADAR_MSG_COUNT + 1):
-      msg = self.rcp.vl[f"MRR_Detection_{ii:03d}"]
+      msg = rcp.vl[f"MRR_Detection_{ii:03d}"]
 
       # SCAN_INDEX rotates through 0..3 on each message for different measurement modes
       # Indexes 0 and 2 have a max range of ~40m, 1 and 3 are ~170m (MRR_Header_SensorCoverage->CAN_RANGE_COVERAGE)
@@ -213,9 +209,9 @@ class RadarInterface(RadarInterfaceBase):
 
         self.points.append([dRel, yRel * 2, distRate * 2])
 
-    # Update once we've cycled through all 4 scan modes
+    # Cluster and publish using stored points once we've cycled through all 4 scan modes
     if headerScanIndex != 3:
-      return False, []
+      return False
 
     # Cluster points from this cycle against the centroids from the previous cycle
     prev_keys = [[p.dRel, p.yRel * 2, p.vRel * 2] for p in self.clusters]
@@ -245,7 +241,7 @@ class RadarInterface(RadarInterfaceBase):
       self.clusters.append(Cluster(dRel=dRel, yRel=yRel, vRel=vRel, trackId=track_id))
 
       if idx not in self.pts:
-        self.pts[idx] = structs.RadarData.RadarPoint(measured=True, aRel=float('nan'), yvRel=float('nan'))
+        self.pts[idx] = structs.RadarData.RadarPoint()
 
       self.pts[idx].dRel = min_dRel
       self.pts[idx].yRel = yRel
@@ -257,4 +253,4 @@ class RadarInterface(RadarInterfaceBase):
 
     self.points = []
 
-    return True, errors
+    return True

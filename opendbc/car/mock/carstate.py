@@ -3,5 +3,5 @@ from opendbc.car.interfaces import CarStateBase
 
 
 class CarState(CarStateBase):
-  def update(self, *_) -> structs.CarState:
-    return structs.CarState()
+  def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
+    return structs.CarState(), structs.CarStateSP()
